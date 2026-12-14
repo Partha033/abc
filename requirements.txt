@@ -1,0 +1,7 @@
+sarvamai==0.1.50
+fastapi
+uvicorn[standard]
+python-dotenv
+tzdata
+pytest
+httpx

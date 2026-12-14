@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Darshan booking (free mode)</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem}
+#log{border:1px solid #ccc;border-radius:8px;height:55vh;overflow:auto;padding:1rem}
+.bot{color:#7a3b00}.user{text-align:right;color:#063c7a}.note{color:#b00020}
+button,input,select{font:inherit;padding:.5rem .8rem}input{width:60%}
+</style></head><body>
+<h2>Darshan booking: free test call</h2>
+<select id="lang"><option value="ta">தமிழ்</option><option value="en">English</option></select>
+<button id="start">Start call</button> <button id="end" disabled>End call</button> <button id="mic" disabled>Mic on</button>
+<span id="status"></span>
+<div id="log"></div>
+<form id="form"><input id="text" placeholder="Or type here"><button>Send</button></form>
+<script>
+const $ = id => document.getElementById(id);
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let session = null, rec = null, speaking = false, waiting = false, micOff = false, fails = 0;
+const code = () => $('lang').value === 'ta' ? 'ta-IN' : 'en-IN';
+
+function add(cls, text){
+  const p = document.createElement('p'); p.className = cls; p.textContent = text;
+  $('log').append(p); $('log').scrollTop = 1e9;
+}
+function voice(){
+  const all = speechSynthesis.getVoices(), want = code();
+  return all.find(v => v.lang.replace('_','-') === want) ||
+         (want === 'en-IN' ? all.find(v => v.lang.startsWith('en')) : null);
+}
+function listen(){
+  if (!session || speaking || waiting || rec || micOff) return;
+  if (!Rec){ micOff = true; add('note','This browser cannot listen. Please type.'); return; }
+  const r = rec = new Rec();
+  r.lang = code(); r.interimResults = false; r.continuous = false;
+  r.onresult = e => { fails = 0; send(e.results[0][0].transcript); };
+  r.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    if (++fails >= 2 || e.error === 'not-allowed'){
+      micOff = true; $('mic').disabled = false;
+      const why = {
+        'network': 'the browser could not reach its online speech service. Check the internet, VPN or firewall',
+        'not-allowed': 'the microphone is blocked. Allow it in the address bar',
+        'language-not-supported': 'this browser cannot recognise '+code()+' speech',
+        'audio-capture': 'no microphone was found',
+      }[e.error] || e.error;
+      add('note','Speech recognition stopped: '+why+'. Type below, press "Mic on" to retry, or try another browser.');
+    }
+  };
+  r.onend = () => { if (rec === r) rec = null; $('status').textContent = ''; setTimeout(listen, 300); };
+  r.start(); $('status').textContent = 'Listening';
+}
+function stopListening(){ if (rec){ const r = rec; rec = null; r.abort(); } }
+// Browsers (Edge especially) load voices a moment after the page opens,
+// sometimes in two batches. Wait for them once before deciding there is none.
+let voicesWaited = false;
+function waitForVoices(ms){
+  return new Promise(res => {
+    const t = setTimeout(done, ms);
+    function done(){ clearTimeout(t); speechSynthesis.removeEventListener('voiceschanged', check); res(); }
+    function check(){ if (voice()) done(); }
+    speechSynthesis.addEventListener('voiceschanged', check);
+  });
+}
+async function speak(text){
+  add('bot', text); stopListening();
+  speechSynthesis.cancel();
+  if (!voice() && !voicesWaited){ voicesWaited = true; await waitForVoices(3000); }
+  const v = voice();
+  if (!v){
+    add('note','No '+code()+' voice in this browser ('+speechSynthesis.getVoices().length+' voices found), so this reply is text only.');
+    return listen();
+  }
+  speaking = true;
+  const u = new SpeechSynthesisUtterance(text);
+  u.voice = v; u.lang = v.lang; u.rate = 0.95;
+  u.onend = u.onerror = () => { speaking = false; listen(); };
+  window.current = u;  // keeps Chrome from dropping the onend event
+  speechSynthesis.speak(u);
+}
+async function post(url, body){
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if (!r.ok) throw new Error((await r.json()).detail || r.status);
+  return r.json();
+}
+async function send(text){
+  text = text.trim().slice(0,300);
+  if (!text || !session || waiting) return;
+  waiting = true; speaking = false; speechSynthesis.cancel(); stopListening(); add('user', text);
+  try { const m = await post('/turn', {session, text}); waiting = false; speak(m.reply); }
+  catch(e){ waiting = false; add('note', String(e.message)); listen(); }
+}
+function end(){
+  session = null; speaking = waiting = false; stopListening(); speechSynthesis.cancel();
+  $('start').disabled = $('lang').disabled = false; $('end').disabled = $('mic').disabled = true;
+  $('status').textContent = 'Call ended';
+}
+$('start').onclick = async () => {
+  $('start').disabled = $('lang').disabled = true; $('end').disabled = false;
+  micOff = false; fails = 0;
+  try { const m = await post('/start', {lang:$('lang').value}); session = m.session; speak(m.reply); }
+  catch(e){ add('note', String(e.message)); end(); }
+};
+$('end').onclick = end;
+$('mic').onclick = () => { micOff = false; fails = 0; $('mic').disabled = true; listen(); };
+$('form').onsubmit = e => { e.preventDefault(); send($('text').value); $('text').value = ''; };
+speechSynthesis.getVoices();
+</script></body></html>
